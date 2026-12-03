@@ -2,12 +2,20 @@ name: checks
 
 on:
   push:
-    branches: [master]
+    branches: [master, "ci*"]
   pull_request:
 
-# The checks of ski/ that need only Python and inets. Not run here: skijack_check.py (it
-# needs the skijack and aviary_kernel packages), ivm_check.py (an ivm binary) and the Vine
-# programs in bench/ and skivine/ (the Vine compiler).
+# The checks of ski/ that need only Python and inets (job ski), and the Vine programs
+# against the reference evaluators (vine-checks), with vine and ivm built from
+# VineLang/vine at the commit the README names. Not run: skijack_check.py and graph_check.py
+# skijack (they need the skijack and aviary_kernel packages), ski/ivm_check.py, and
+# ref/extra.py (millions of nodes).
+env:
+  VINE_COMMIT: cf0c325834d5bf4c8d43aa36f7fb76faf2496988
+  VINE: ${{ github.workspace }}/../vine-dist/vine
+  IVM: ${{ github.workspace }}/../vine-dist/ivm
+  VINE_ROOT_PATH: ${{ github.workspace }}/../vine-dist/root
+
 jobs:
   ski:
     runs-on: ubuntu-latest
@@ -30,3 +38,57 @@ jobs:
           python ski/ivy.py emit '```SKK0' '``KI```SII``SII' > /dev/null
           python ski/ivy.py lower '```SKK0' '``KI```SII``SII' > /dev/null
           python ski/ivy.py lower --demand '```SKK0' '``KI```SII``SII' > /dev/null
+
+  vine:
+    name: Build vine
+    runs-on: ubuntu-latest
+    steps:
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../vine-dist
+          key: vine-dist-${{ runner.os }}-${{ env.VINE_COMMIT }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build vine and ivm at the pinned commit (its rust-toolchain.toml pins the nightly)
+        run: |
+          git clone https://github.com/VineLang/vine ../vine-src
+          git -C ../vine-src checkout "$VINE_COMMIT"
+          cd ../vine-src
+          cargo build --release -p vine-cli
+          mkdir -p ../vine-dist
+          cp target/release/vine target/release/ivm ../vine-dist/
+          cp -r root ../vine-dist/root
+
+  # The Vine programs of skivine/ and bench/ against the reference evaluators (README, Run).
+  # Not run: graph_check.py skijack (needs skijack and aviary_kernel) and ref/extra.py
+  # (millions of nodes).
+  vine-checks:
+    name: ${{ matrix.check }}
+    needs: vine
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - ref/check.py census 9
+          - ref/check.py ski 7
+          - ref/check.py birds 3
+          - ref/check.py rules
+          - ref/check.py lazy 5
+          - ref/check.py monsters
+          - ref/graph_check.py census 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/../vine-dist
+          key: vine-dist-${{ runner.os }}-${{ env.VINE_COMMIT }}
+          fail-on-cache-miss: true
+      - name: skivine/combinators.vi is what tools/gen_combinators.py writes
+        if: matrix.check == 'ref/check.py rules'
+        run: python tools/gen_combinators.py && git diff --exit-code skivine/combinators.vi
+      - run: python ${{ matrix.check }}
